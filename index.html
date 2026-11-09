@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sla-report-doctor</title>
+<style>
+*{box-sizing:border-box} body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#f6f8fb;color:#17233b}
+header{background:#0b1f3a;color:#fff;padding:28px 20px;border-bottom:4px solid #d4a72c}
+header .wrap, main{max-width:900px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:28px} header p{margin:0;color:#cfd9e8}
+main{padding:22px 16px 40px}
+.card{background:#fff;border-radius:12px;padding:20px;box-shadow:0 2px 10px rgba(11,31,58,.08)}
+label{font-weight:600;display:block;margin:14px 0 6px}
+textarea{width:100%;min-height:170px;padding:10px;border:1px solid #c9d3e0;border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
+textarea.small{min-height:90px}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid #c9d3e0;border-radius:8px;max-width:100%}
+.row{display:flex;flex-wrap:wrap;gap:14px} .row>div{flex:1 1 180px}
+button{background:#0b1f3a;color:#fff;border:0;border-radius:8px;padding:10px 18px;cursor:pointer;font-size:15px}
+button.accent{background:#d4a72c;color:#17233b;font-weight:700}
+button.secondary{background:#e7edf5;color:#0b1f3a}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+pre{background:#0b1f3a;color:#eef3fa;border-radius:10px;padding:16px;overflow:auto;white-space:pre-wrap;min-height:120px;font-size:13px}
+footer{max-width:900px;margin:0 auto;padding:0 16px 30px;color:#5a6a82;font-size:14px}
+a{color:#0b1f3a}
+.note{color:#5a6a82;font-size:13px}
+.checkline{font-weight:400;display:flex;gap:8px;align-items:center;margin-top:14px}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>sla-report-doctor</h1><p>Turn a ticket export into an SLA compliance report: first-response and resolution rates, a breakdown by priority and by agent, and the exact list of breached tickets.</p></div></header>
+<main>
+<div class="card">
+<label for="file">Choose a file</label>
+<input type="file" id="file">
+<label for="input">Ticket export JSON input</label>
+<textarea id="input" placeholder="Paste the ticket JSON here, choose a file, or load the sample."></textarea>
+<div class="row"><div><label for="now">Reference time (CLI --now)</label><input type="text" id="now" value="2026-11-03T12:00:00Z"></div>
+<div><label for="businessHours">Business hours (CLI --business-hours, blank for wall clock)</label><input type="text" id="businessHours" placeholder="09:00-17:00"></div>
+<div><label for="workdays">Workdays (CLI --workdays)</label><input type="text" id="workdays" value="1,2,3,4,5"></div></div>
+<div class="row"><div><label for="priority">Only this priority (CLI --priority, blank for all)</label><input type="text" id="priority"></div>
+<div><label for="agent">Only this agent (CLI --agent, blank for all)</label><input type="text" id="agent"></div></div>
+<label for="policy">Policy JSON (optional, CLI --policy contents: priority to first_response and resolution minutes)</label>
+<textarea class="small" id="policy" placeholder="Leave blank to use the default targets."></textarea>
+<p class="note">The reference time is pinned to the README example time so the sample report matches the CLI. Change it to measure open tickets against a different moment.</p>
+<div class="btns">
+<button class="accent" id="run">Run</button>
+<button class="secondary" id="sample">Load sample</button>
+<button class="secondary" id="download">Download report</button>
+</div>
+<label for="output">Report</label>
+<pre id="output">Press Run to see the report.</pre>
+</div>
+</main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/sla-report-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+
+var DEFAULT_POLICY = {
+  "urgent": {"first_response": 120, "resolution": 480},
+  "high": {"first_response": 240, "resolution": 1440},
+  "normal": {"first_response": 480, "resolution": 4320},
+  "low": {"first_response": 2880, "resolution": 10080}
+};
+var RESOLVED_STATUSES = {"resolved":1,"closed":1,"solved":1,"done":1};
+function pyStr(v){ if(v===null) return "None"; if(v===undefined) return ""; if(v===true) return "True"; if(v===false) return "False"; return String(v); }
+function pyRepr(s){
+  s = String(s);
+  if(s.indexOf("'") >= 0 && s.indexOf('"') < 0) return '"' + s + '"';
+  return "'" + s.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
+}
+function pyReprAny(v){ if(typeof v === "string") return pyRepr(v); if(v===null||v===undefined) return "None"; if(v===true) return "True"; if(v===false) return "False"; return String(v); }
+function roundHalfEven(value, places){
+  var f = Math.pow(10, places);
+  var n = value * f;
+  var fl = Math.floor(n);
+  var d = n - fl;
+  var r;
+  if(d > 0.5) r = fl + 1; else if(d < 0.5) r = fl; else r = (fl % 2 === 0 ? fl : fl + 1);
+  return r / f;
+}
+function daysInMonth(y, m){
+  var leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+}
+function parseTime(value, field){
+  if(typeof value !== "string") throw new Error("field " + pyRepr(field) + " must be an ISO datetime string");
+  var text = value.trim();
+  var m = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?([Zz]|[+-]\d{2}(?::?\d{2})?)?)?$/.exec(text);
+  if(!m) throw new Error("field " + pyRepr(field) + " is not a valid ISO datetime: " + pyRepr(value));
+  var y = +m[1], mo = +m[2], d = +m[3];
+  if(mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo)) throw new Error("field " + pyRepr(field) + " is not a valid ISO datetime: " + pyRepr(value));
+  var hh = m[4] ? +m[4] : 0, mi = m[5] ? +m[5] : 0, ss = m[6] ? +m[6] : 0;
+  if(hh > 23 || mi > 59 || ss > 59) throw new Error("field " + pyRepr(field) + " is not a valid ISO datetime: " + pyRepr(value));
+  var fracMs = 0;
+  if(m[7]){ var micro = (m[7] + "000000").slice(0, 6); fracMs = parseInt(micro, 10) / 1000; }
+  var wall = Date.UTC(y, mo - 1, d, hh, mi, ss) + fracMs;
+  var offset = 0;
+  if(m[8] && m[8] !== "Z" && m[8] !== "z"){
+    var sign = m[8].charAt(0) === "-" ? -1 : 1;
+    var digits = m[8].slice(1).replace(":", "");
+    var oh = parseInt(digits.slice(0, 2), 10), om = digits.length > 2 ? parseInt(digits.slice(2, 4), 10) : 0;
+    offset = sign * (oh * 60 + om);
+  }
+  return {ms: wall - offset * 60000, offset: offset};
+}
+function parseHhmm(value, field){
+  function fail(){ throw new Error("field " + pyRepr(field) + " must look like HH:MM, got " + pyReprAny(value)); }
+  if(typeof value !== "string") fail();
+  var parts = value.split(":");
+  if(parts.length !== 2) fail();
+  function toInt(s){ var t = s.trim(); if(!/^[+-]?\d+$/.test(t)) return null; return parseInt(t, 10); }
+  var h = toInt(parts[0]), mi = toInt(parts[1]);
+  if(h === null || mi === null || h < 0 || h > 23 || mi < 0 || mi > 59) fail();
+  return h * 60 + mi;
+}
+function businessMinutes(start, end, dayStartMin, dayEndMin, workdays){
+  if(end.ms <= start.ms) return 0;
+  var off = start.offset;
+  var startWall = start.ms + off * 60000, endWall = end.ms + off * 60000;
+  var total = 0;
+  var dayMs = Math.floor(startWall / 86400000) * 86400000;
+  var lastDayMs = Math.floor(endWall / 86400000) * 86400000;
+  while(dayMs <= lastDayMs){
+    var iso = ((new Date(dayMs).getUTCDay() + 6) % 7) + 1;
+    if(workdays.has(iso)){
+      var ws = dayMs + dayStartMin * 60000, we = dayMs + dayEndMin * 60000;
+      var low = Math.max(startWall, ws), high = Math.min(endWall, we);
+      if(high > low) total += Math.floor((high - low) / 60000);
+    }
+    dayMs += 86400000;
+  }
+  return total;
+}
+function elapsedMinutes(start, end, business){
+  if(!business) return Math.floor((end.ms - start.ms) / 60000);
+  return businessMinutes(start, end, business.startMin, business.endMin, business.workdays);
+}
+function loadPolicy(text){
+  var raw;
+  try { raw = JSON.parse(text); } catch(e){ throw new Error(e.message); }
+  if(!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("policy file must be a JSON object");
+  var policy = {};
+  Object.keys(raw).forEach(function(key){
+    var value = raw[key];
+    if(!value || typeof value !== "object" || Array.isArray(value)) throw new Error("policy entry " + pyRepr(key) + " must be an object");
+    function toMinutes(v){
+      if(typeof v === "number" && isFinite(v)) return Math.trunc(v);
+      if(typeof v === "boolean") return v ? 1 : 0;
+      if(typeof v === "string" && /^[+-]?\d+$/.test(v.trim())) return parseInt(v.trim(), 10);
+      return null;
+    }
+    var fr = ("first_response" in value) ? toMinutes(value.first_response) : null;
+    var rs = ("resolution" in value) ? toMinutes(value.resolution) : null;
+    if(fr === null || rs === null) throw new Error("policy entry " + pyRepr(key) + " needs first_response and resolution minutes");
+    policy[key.toLowerCase()] = {"first_response": fr, "resolution": rs};
+  });
+  return policy;
+}
+function evaluateTicket(record, policy, now, business){
+  var label = record.id || record.ticket_id || "?";
+  if(!("created" in record)) throw new Error("ticket " + label + " is missing 'created'");
+  var created = parseTime(record.created, "created");
+  var priority = (record.priority === undefined ? "normal" : pyStr(record.priority)).toLowerCase();
+  if(!(priority in policy)) throw new Error("ticket " + label + " has unknown priority " + pyRepr(priority));
+  var targets = policy[priority];
+  var status = (record.status === undefined ? "" : pyStr(record.status)).toLowerCase();
+  var isResolved = !!RESOLVED_STATUSES[status] || ("resolved" in record);
+  var firstResponse = null;
+  if(record.first_response){
+    firstResponse = parseTime(record.first_response, "first_response");
+    if(firstResponse.ms < created.ms) throw new Error("ticket " + label + " first_response is before created");
+  }
+  var resolved = null;
+  if(record.resolved){
+    resolved = parseTime(record.resolved, "resolved");
+    if(resolved.ms < created.ms) throw new Error("ticket " + label + " resolved is before created");
+  }
+  var result = {"id": String(label), "priority": priority,
+    "agent": record.agent === undefined ? null : record.agent,
+    "first_response_target": targets.first_response, "resolution_target": targets.resolution};
+  if(firstResponse !== null){
+    var mins = elapsedMinutes(created, firstResponse, business);
+    result.first_response_minutes = mins;
+    result.response_status = mins <= targets.first_response ? "MET" : "BREACHED";
+  } else {
+    var observation = resolved || now;
+    var m2 = elapsedMinutes(created, observation, business);
+    result.first_response_minutes = null;
+    if(isResolved) result.response_status = "BREACHED";
+    else if(m2 > targets.first_response) result.response_status = "BREACHED";
+    else result.response_status = "PENDING";
+  }
+  if(resolved !== null){
+    var m3 = elapsedMinutes(created, resolved, business);
+    result.resolution_minutes = m3;
+    result.resolution_status = m3 <= targets.resolution ? "MET" : "BREACHED";
+  } else {
+    var m4 = elapsedMinutes(created, now, business);
+    result.resolution_minutes = null;
+    result.resolution_status = m4 > targets.resolution ? "BREACHED" : "PENDING";
+  }
+  return result;
+}
+function complianceOf(list, key){
+  var decided = list.filter(function(r){ return r[key] === "MET" || r[key] === "BREACHED"; });
+  var met = decided.filter(function(r){ return r[key] === "MET"; }).length;
+  var rate = decided.length ? roundHalfEven(100.0 * met / decided.length, 1) : null;
+  return {"met": met, "breached": decided.length - met, "rate": rate};
+}
+function summarize(results){
+  var summary = {"tickets": results.length,
+    "first_response": complianceOf(results, "response_status"),
+    "resolution": complianceOf(results, "resolution_status")};
+  var byPriority = {};
+  var prios = Array.from(new Set(results.map(function(r){ return r.priority; }))).sort();
+  prios.forEach(function(p){
+    var subset = results.filter(function(r){ return r.priority === p; });
+    byPriority[p] = {"tickets": subset.length,
+      "first_response": complianceOf(subset, "response_status"),
+      "resolution": complianceOf(subset, "resolution_status")};
+  });
+  summary.by_priority = byPriority;
+  var byAgent = {};
+  var agents = Array.from(new Set(results.filter(function(r){ return !!r.agent; }).map(function(r){ return r.agent; }))).sort();
+  agents.forEach(function(a){
+    var subset = results.filter(function(r){ return r.agent === a; });
+    byAgent[a] = {"tickets": subset.length,
+      "response_breaches": subset.filter(function(r){ return r.response_status === "BREACHED"; }).length,
+      "resolution_breaches": subset.filter(function(r){ return r.resolution_status === "BREACHED"; }).length};
+  });
+  summary.by_agent = byAgent;
+  summary.breaches = results.filter(function(r){ return r.response_status === "BREACHED" || r.resolution_status === "BREACHED"; })
+    .map(function(r){ return {"id": r.id, "priority": r.priority, "response": r.response_status, "resolution": r.resolution_status}; });
+  return summary;
+}
+function rateText(rate){ return rate === null ? "n/a" : rate.toFixed(1) + "%"; }
+function renderText(results, summary){
+  var lines = [];
+  results.forEach(function(result){
+    var frText = result.first_response_minutes !== null ? result.first_response_minutes + " min" : "no reply yet";
+    var resText = result.resolution_minutes !== null ? result.resolution_minutes + " min" : "still open";
+    lines.push(result.id + " [" + result.priority + "]" + (result.agent ? " agent " + pyStr(result.agent) : "") +
+      ": first response " + frText + " (" + result.response_status + ", target " + result.first_response_target + ")" +
+      ", resolution " + resText + " (" + result.resolution_status + ", target " + result.resolution_target + ")");
+  });
+  lines.push("");
+  lines.push("Tickets: " + summary.tickets);
+  [["first_response","First response"],["resolution","Resolution"]].forEach(function(pair){
+    var block = summary[pair[0]];
+    lines.push(pair[1] + " compliance: " + rateText(block.rate) + " (met " + block.met + ", breached " + block.breached + ")");
+  });
+  Object.keys(summary.by_priority).forEach(function(p){
+    var block = summary.by_priority[p];
+    lines.push("  " + p + ": " + block.tickets + " tickets, first response " + rateText(block.first_response.rate) + ", resolution " + rateText(block.resolution.rate));
+  });
+  if(summary.breaches.length) lines.push("Breached tickets: " + summary.breaches.map(function(b){ return b.id; }).join(", "));
+  return lines.join("\n") + "\n";
+}
+window.runTool = function(inputText, options){
+  options = options || {};
+  try {
+    var policy = JSON.parse(JSON.stringify(DEFAULT_POLICY));
+    if(options.policyText && String(options.policyText).trim() !== ""){
+      var extra = loadPolicy(String(options.policyText));
+      Object.keys(extra).forEach(function(k){ policy[k] = extra[k]; });
+    }
+    var business = null;
+    if(options.businessHours){
+      var bh = String(options.businessHours);
+      var dash = bh.indexOf("-");
+      if(dash < 0) throw new Error('--business-hours must look like "09:00-17:00"');
+      var dayStart = parseHhmm(bh.slice(0, dash).trim(), "business-hours start");
+      var dayEnd = parseHhmm(bh.slice(dash + 1).trim(), "business-hours end");
+      if(dayEnd <= dayStart) throw new Error("business-hours end must be after start");
+      var wdText = (options.workdays === undefined || options.workdays === null || String(options.workdays) === "") ? "1,2,3,4,5" : String(options.workdays);
+      var workdays = new Set();
+      wdText.split(",").forEach(function(part){
+        var t = part.trim();
+        if(!/^[+-]?\d+$/.test(t)) throw new Error("workdays must be ISO weekday numbers 1-7");
+        var day = parseInt(t, 10);
+        if(day < 1 || day > 7) throw new Error("workdays must be ISO weekday numbers 1-7");
+        workdays.add(day);
+      });
+      business = {"startMin": dayStart, "endMin": dayEnd, "workdays": workdays};
+    }
+    var now;
+    if(options.now && String(options.now).trim() !== "") now = parseTime(String(options.now), "now");
+    else now = {"ms": Date.now(), "offset": 0};
+    var data;
+    try { data = JSON.parse(String(inputText == null ? "" : inputText)); }
+    catch(e){ throw new Error(e.message); }
+    if(data && typeof data === "object" && !Array.isArray(data)) data = data.tickets;
+    if(!Array.isArray(data)) throw new Error("input must be a JSON list or an object with a 'tickets' list");
+    data.forEach(function(rec, idx){
+      if(!rec || typeof rec !== "object" || Array.isArray(rec)) throw new Error("ticket at index " + idx + " is not an object");
+    });
+    var results = [];
+    data.forEach(function(record){
+      if(options.priority && (record.priority === undefined ? "" : pyStr(record.priority)).toLowerCase() !== String(options.priority).toLowerCase()) return;
+      if(options.agent && record.agent !== options.agent) return;
+      results.push(evaluateTicket(record, policy, now, business));
+    });
+    var summary = summarize(results);
+    return renderText(results, summary).replace(/\n$/, "");
+  } catch(e){ return "error: " + e.message; }
+};
+
+</script>
+<script>
+var SAMPLE = `[{"agent":"Sara","created":"2026-11-02T09:00:00Z","first_response":"2026-11-02T11:30:00Z","id":"T-101","priority":"High","resolved":"2026-11-03T10:00:00Z","status":"resolved"},{"agent":"Omar","created":"2026-11-02T09:00:00Z","first_response":"2026-11-02T12:00:00Z","id":"T-102","priority":"Urgent","status":"open"},{"agent":"Sara","created":"2026-11-03T11:00:00Z","id":"T-103","priority":"Low","status":"open"}]`;
+var inputEl = document.getElementById("input");
+var outputEl = document.getElementById("output");
+document.getElementById("file").addEventListener("change", function(ev){
+  var f = ev.target.files[0]; if(!f) return;
+  var r = new FileReader(); r.onload = function(){ inputEl.value = r.result; }; r.readAsText(f);
+});
+function gatherOptions(){ return { now: document.getElementById("now").value, businessHours: document.getElementById("businessHours").value, workdays: document.getElementById("workdays").value, priority: document.getElementById("priority").value, agent: document.getElementById("agent").value, policyText: document.getElementById("policy").value }; }
+document.getElementById("run").addEventListener("click", function(){
+  try { outputEl.textContent = window.runTool(inputEl.value, gatherOptions()); }
+  catch(e){ outputEl.textContent = "Error: " + e.message; }
+});
+document.getElementById("sample").addEventListener("click", function(){
+  inputEl.value = SAMPLE;
+  if (window.onSample) window.onSample();
+});
+document.getElementById("download").addEventListener("click", function(){
+  var blob = new Blob([outputEl.textContent], {type:"text/plain"});
+  var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "report.txt"; a.click(); URL.revokeObjectURL(a.href);
+});
+
+</script>
+</body>
+</html>
