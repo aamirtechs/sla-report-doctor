@@ -172,6 +172,35 @@ class TestCli(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_csv_matches_json_report(self):
+        path = os.path.join(self.tmp.name, "tickets.CSV")
+        with open(path, "w", encoding="utf-8-sig", newline="") as handle:
+            handle.write('id,priority,agent,created,first_response,resolved,status\r\n'
+                         'T-1,High,"Team, East",2026-11-02T09:00:00Z,,,open\r\n'
+                         'T-2,Low,,2026-11-03T11:00:00Z,,2026-11-03T11:15:00Z,\r\n')
+        records = [
+            ticket("T-1", "High", "2026-11-02T09:00:00Z", status="open", agent="Team, East"),
+            ticket("T-2", "Low", "2026-11-03T11:00:00Z", resolved="2026-11-03T11:15:00Z"),
+        ]
+        self.assertEqual(sla.load_tickets(path), records)
+        reference = write_json(self.tmp.name, "reference.json", records)
+        flags = ["--now", "2026-11-03T12:00:00Z", "--json", "--check"]
+        actual = run_cli([path] + flags)
+        self.assertEqual(actual.returncode, 1, actual.stderr)
+        self.assertEqual(json.loads(actual.stdout), json.loads(run_cli([reference] + flags).stdout))
+
+    def test_bad_csv_reports_input_error(self):
+        path = os.path.join(self.tmp.name, "tickets.csv")
+        for text in ("id,priority\nT-1,High\n", "id,priority,created\nT-2,High,\n",
+                     'id,priority,created\n"T-3,High,2026-11-03T11:00:00Z\n'):
+            with self.subTest(text=text):
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+                proc = run_cli([path])
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("error:", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+
     def test_text_report(self):
         proc = run_cli([self.path, "--now", "2026-11-03T12:00:00Z"])
         self.assertEqual(proc.returncode, 0)
