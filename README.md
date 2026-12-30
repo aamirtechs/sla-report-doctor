@@ -8,7 +8,7 @@ compliance report: first-response and resolution rates, a breakdown
 by priority and by agent, and the exact list of breached tickets.
 
 Helpdesk products lock SLA reporting behind paid tiers. This tool
-works from a plain JSON export, offline, so a small support team can
+works from a plain JSON or CSV export, offline, so a small support team can
 run the same report every week without a new subscription.
 
 ## Install
@@ -46,6 +46,20 @@ A JSON list, or an object with a `tickets` list. Each ticket needs
 Open tickets are measured against `--now` (default: the current
 time), so a ticket sitting past its target counts as breached, not
 as invisible.
+
+For a spreadsheet export, save a UTF-8 file with the `.csv` extension and
+a header row. The same field names apply; leave optional cells empty
+when there is no value. Quote cells that contain commas.
+
+```csv
+id,priority,agent,created,first_response,resolved,status
+T-1,High,"Team, East",2026-11-02T09:00:00Z,,,open
+T-2,Low,,2026-11-03T11:00:00Z,,2026-11-03T11:15:00Z,resolved
+```
+
+```bash
+python3 sla_report_doctor.py tickets.csv --now 2026-11-03T12:00:00Z
+```
 
 ## Default targets
 
@@ -121,7 +135,7 @@ report as JSON, `--priority` and `--agent` filter the report, and
 python3 -m unittest discover -s tests -v
 ```
 
-20 tests, all passing: evaluation states (MET, BREACHED, PENDING),
+Tests cover JSON and CSV input, evaluation states (MET, BREACHED, PENDING),
 business-hours math including weekend exclusion, summary rates and
 breach lists, and CLI behavior including exit codes, filters, and
 policy files.

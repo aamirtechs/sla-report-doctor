@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sla-report-doctor: SLA compliance reports from a ticket export.
 
-A zero-dependency Python CLI for support teams. Feed it a JSON export
+A zero-dependency Python CLI for support teams. Feed it a JSON or CSV export
 of tickets and it reports first-response and resolution compliance
 against per-priority targets, names every breached ticket, and breaks
 the numbers down by priority and by agent.
@@ -10,7 +10,7 @@ Helpdesk products lock SLA reporting behind paid tiers. This tool
 works from a plain export, offline, so a small team can run the same
 report every week without a new subscription.
 
-Input is a JSON list, or an object with a "tickets" list. Each ticket
+Input is a CSV file, a JSON list, or an object with a "tickets" list. Each ticket
 needs "id", "priority", and "created" (ISO datetime). Optional fields:
 "first_response", "resolved", "status", "agent".
 
@@ -32,6 +32,7 @@ inside those windows, which is how most SLAs are actually written.
 """
 
 import argparse
+import csv
 import json
 import sys
 from datetime import datetime, time, timedelta, timezone
@@ -97,8 +98,30 @@ def elapsed_minutes(start, end, business):
     return business_minutes(start, end, business[0], business[1], business[2])
 
 
+def load_csv_tickets(path):
+    with open(path, encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, strict=True)
+        try:
+            headers = reader.fieldnames or []
+            if not {"id", "priority", "created"}.issubset(headers):
+                raise ValueError("CSV header must include id, priority and created")
+            if len(set(headers)) != len(headers):
+                raise ValueError("duplicate CSV column name")
+            records = []
+            for row in reader:
+                if None in row:
+                    raise ValueError("extra CSV cells at line %d" % reader.line_num)
+                # A blank resolved cell must not mark an open ticket as resolved.
+                records.append({key: value for key, value in row.items() if value})
+            return records
+        except csv.Error as exc:
+            raise ValueError("invalid ticket CSV: %s" % exc) from exc
+
+
 def load_tickets(path):
-    """Read the ticket JSON file and return a list of dicts."""
+    """Read a JSON or CSV ticket export and return a list of dicts."""
+    if str(path).lower().endswith(".csv"):
+        return load_csv_tickets(path)
     with open(path, "r", encoding="utf-8") as handle:
         data = json.load(handle)
     if isinstance(data, dict):
@@ -277,7 +300,7 @@ def build_parser():
     parser = argparse.ArgumentParser(
         prog="sla-report-doctor",
         description="Report SLA compliance from a ticket export.")
-    parser.add_argument("input", help="JSON file with tickets")
+    parser.add_argument("input", help="JSON or CSV file with tickets")
     parser.add_argument("--policy", default=None,
                         help="JSON policy file {priority: {first_response, resolution}} in minutes")
     parser.add_argument("--business-hours", default=None,
